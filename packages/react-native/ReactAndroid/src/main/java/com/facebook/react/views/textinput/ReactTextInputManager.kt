@@ -284,6 +284,7 @@ public open class ReactTextInputManager public constructor() :
       "yes" -> mode = View.IMPORTANT_FOR_AUTOFILL_YES
       "yesExcludeDescendants" -> mode = View.IMPORTANT_FOR_AUTOFILL_YES_EXCLUDE_DESCENDANTS
     }
+    view.importanceBeforeAutoCompleteDisabled = null
     setImportantForAutofill(view, mode)
   }
 
@@ -301,6 +302,18 @@ public open class ReactTextInputManager public constructor() :
       return
     }
     view.setAutofillHints(*hints)
+  }
+
+  private fun disableAutofillForAutoComplete(view: ReactEditText) {
+    setAutofillHints(view)
+    if (
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            view.importanceBeforeAutoCompleteDisabled == null &&
+            view.importantForAutofill != View.IMPORTANT_FOR_AUTOFILL_NO
+    ) {
+      view.importanceBeforeAutoCompleteDisabled = view.importantForAutofill
+    }
+    setImportantForAutofill(view, View.IMPORTANT_FOR_AUTOFILL_NO)
   }
 
   @ReactProp(name = "onSelectionChange", defaultBoolean = false)
@@ -668,13 +681,17 @@ public open class ReactTextInputManager public constructor() :
   @ReactProp(name = "autoComplete")
   public fun setTextContentType(view: ReactEditText, autoComplete: String?) {
     when {
-      autoComplete == null -> setImportantForAutofill(view, View.IMPORTANT_FOR_AUTOFILL_NO)
-      "off" == autoComplete -> setImportantForAutofill(view, View.IMPORTANT_FOR_AUTOFILL_NO)
-      REACT_PROPS_AUTOFILL_HINTS_MAP.containsKey(autoComplete) ->
-          setAutofillHints(view, checkNotNull(REACT_PROPS_AUTOFILL_HINTS_MAP[autoComplete]))
+      autoComplete == null || "off" == autoComplete -> disableAutofillForAutoComplete(view)
+      REACT_PROPS_AUTOFILL_HINTS_MAP.containsKey(autoComplete) -> {
+        setAutofillHints(view, checkNotNull(REACT_PROPS_AUTOFILL_HINTS_MAP[autoComplete]))
+        view.importanceBeforeAutoCompleteDisabled?.let { previousImportance ->
+          view.importanceBeforeAutoCompleteDisabled = null
+          setImportantForAutofill(view, previousImportance)
+        }
+      }
       else -> {
         FLog.w(ReactConstants.TAG, "Invalid autoComplete: $autoComplete")
-        setImportantForAutofill(view, View.IMPORTANT_FOR_AUTOFILL_NO)
+        disableAutofillForAutoComplete(view)
       }
     }
   }

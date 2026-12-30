@@ -165,6 +165,7 @@ public open class ReactEditText public constructor(context: Context) : AppCompat
 
   public var stateWrapper: StateWrapper? = null
   internal var disableTextDiffing: Boolean = false
+  internal var importanceBeforeAutoCompleteDisabled: Int? = null
   protected var isSettingTextFromState: Boolean = false
 
   private var eventDispatcher: EventDispatcher? = null

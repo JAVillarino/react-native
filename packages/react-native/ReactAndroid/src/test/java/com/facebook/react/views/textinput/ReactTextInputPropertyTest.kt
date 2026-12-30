@@ -312,6 +312,108 @@ class ReactTextInputPropertyTest {
   }
 
   @Test
+  fun testAutoCompleteClearsHintsAndRestoresImportance() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+      return
+    }
+
+    val initialImportance = view.importantForAutofill
+    manager.updateProperties(view, buildStyles("autoComplete", "cc-number"))
+    assertThat(view.autofillHints?.toList())
+        .containsExactly(HintConstants.AUTOFILL_HINT_CREDIT_CARD_NUMBER)
+
+    manager.updateProperties(view, buildStyles("autoComplete", "off"))
+    assertThat(view.importantForAutofill).isEqualTo(View.IMPORTANT_FOR_AUTOFILL_NO)
+    assertThat(view.autofillHints).isNull()
+
+    manager.updateProperties(view, buildStyles("autoComplete", "unsupported-value"))
+    assertThat(view.importantForAutofill).isEqualTo(View.IMPORTANT_FOR_AUTOFILL_NO)
+    assertThat(view.autofillHints).isNull()
+
+    manager.updateProperties(view, buildStyles("autoComplete", "email"))
+    assertThat(view.importantForAutofill).isEqualTo(initialImportance)
+    assertThat(view.autofillHints?.toList())
+        .containsExactly(HintConstants.AUTOFILL_HINT_EMAIL_ADDRESS)
+
+    manager.updateProperties(view, buildStyles("autoComplete", null))
+    assertThat(view.importantForAutofill).isEqualTo(View.IMPORTANT_FOR_AUTOFILL_NO)
+    assertThat(view.autofillHints).isNull()
+  }
+
+  @Test
+  @Config(sdk = [26])
+  fun testAutoCompleteClearsHintsToNullOnApi26() {
+    manager.updateProperties(view, buildStyles("autoComplete", "cc-number"))
+    manager.updateProperties(view, buildStyles("autoComplete", "off"))
+    assertThat(view.importantForAutofill).isEqualTo(View.IMPORTANT_FOR_AUTOFILL_NO)
+    assertThat(view.autofillHints).isNull()
+  }
+
+  @Test
+  fun testAutoCompleteRestoresPriorImportanceModesAndDoesNotLeakStaleHints() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+      return
+    }
+
+    val modes =
+        listOf(
+            "auto" to View.IMPORTANT_FOR_AUTOFILL_AUTO,
+            "yes" to View.IMPORTANT_FOR_AUTOFILL_YES,
+            "yesExcludeDescendants" to View.IMPORTANT_FOR_AUTOFILL_YES_EXCLUDE_DESCENDANTS,
+            "noExcludeDescendants" to View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS,
+        )
+    for ((prop, expected) in modes) {
+      val edit = manager.createViewInstance(themedContext)
+      manager.updateProperties(edit, buildStyles("importantForAutofill", prop))
+      manager.updateProperties(edit, buildStyles("autoComplete", "off"))
+      assertThat(edit.importantForAutofill).isEqualTo(View.IMPORTANT_FOR_AUTOFILL_NO)
+      manager.updateProperties(edit, buildStyles("autoComplete", "email"))
+      assertThat(edit.importantForAutofill).isEqualTo(expected)
+    }
+
+    manager.updateProperties(view, buildStyles("autoComplete", "cc-number"))
+    manager.updateProperties(view, buildStyles("autoComplete", "off"))
+    manager.updateProperties(view, buildStyles("importantForAutofill", "yes"))
+    assertThat(view.importantForAutofill).isEqualTo(View.IMPORTANT_FOR_AUTOFILL_YES)
+    assertThat(view.autofillHints).isNull()
+  }
+
+  @Test
+  fun testAutoCompleteSameBatchWithImportantForAutofillNo() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+      return
+    }
+
+    for (batch in
+        listOf(
+            buildStyles("autoComplete", "cc-number", "importantForAutofill", "no"),
+            buildStyles("importantForAutofill", "no", "autoComplete", "cc-number"),
+        )) {
+      val edit = manager.createViewInstance(themedContext)
+      manager.updateProperties(edit, buildStyles("autoComplete", "off"))
+      manager.updateProperties(edit, batch)
+      assertThat(edit.importantForAutofill).isEqualTo(View.IMPORTANT_FOR_AUTOFILL_NO)
+    }
+  }
+
+  @Test
+  fun testAutoCompletePreservesExplicitImportantForAutofillNo() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+      return
+    }
+
+    manager.updateProperties(view, buildStyles("importantForAutofill", "no"))
+    manager.updateProperties(view, buildStyles("autoComplete", "cc-number"))
+    assertThat(view.importantForAutofill).isEqualTo(View.IMPORTANT_FOR_AUTOFILL_NO)
+
+    val second = manager.createViewInstance(themedContext)
+    manager.updateProperties(second, buildStyles("autoComplete", "off"))
+    manager.updateProperties(second, buildStyles("importantForAutofill", "no"))
+    manager.updateProperties(second, buildStyles("autoComplete", "cc-number"))
+    assertThat(second.importantForAutofill).isEqualTo(View.IMPORTANT_FOR_AUTOFILL_NO)
+  }
+
+  @Test
   fun testPlaceholderTextColor() {
     val defaultPlaceholderColorStateList = getDefaultTextColorHint(view.context)
     var colors = view.hintTextColors
