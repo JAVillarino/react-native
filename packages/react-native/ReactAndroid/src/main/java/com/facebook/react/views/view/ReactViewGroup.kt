@@ -20,6 +20,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -33,6 +34,7 @@ import com.facebook.react.bridge.ReactSoftExceptionLogger
 import com.facebook.react.bridge.ReactSoftExceptionLogger.logSoftException
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.UiThreadUtil.assertOnUiThread
+import com.facebook.react.bridge.UiThreadUtil.getUiThreadHandler
 import com.facebook.react.bridge.UiThreadUtil.runOnUiThread
 import com.facebook.react.common.ReactConstants.TAG
 import com.facebook.react.config.ReactFeatureFlags
@@ -70,6 +72,7 @@ import com.facebook.react.uimanager.style.LogicalEdge
 import com.facebook.react.uimanager.style.Overflow
 import com.facebook.react.views.view.CanvasUtil.enableZ
 import java.util.ArrayList
+import java.util.IdentityHashMap
 import kotlin.concurrent.Volatile
 import kotlin.math.max
 
@@ -177,6 +180,7 @@ public open class ReactViewGroup public constructor(context: Context?) :
       AccessibilityManager.AccessibilityStateChangeListener? =
       null
   private var focusOnAttach = false
+  private var wasLaidOutBeforeDetach = false
   // Receives the HOVER_EXIT that pairs with the last accessibility HOVER_ENTER.
   private var accessibilityHoverSource: View? = null
 
@@ -263,6 +267,8 @@ public open class ReactViewGroup public constructor(context: Context?) :
 
     // In case a focus was attempted but the view never attached, reset to false
     focusOnAttach = false
+    consumePendingLayoutRestore(this)
+    wasLaidOutBeforeDetach = false
   }
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -766,7 +772,12 @@ public open class ReactViewGroup public constructor(context: Context?) :
   }
 
   override fun onAttachedToWindow() {
+    val wasLaidOut = isLaidOut || wasLaidOutBeforeDetach
+    wasLaidOutBeforeDetach = false
     super.onAttachedToWindow()
+    if (wasLaidOut) {
+      scheduleRestoreLayoutAfterAttach(this)
+    }
     if (_removeClippedSubviews) {
       updateClippingRect()
     }
@@ -778,6 +789,8 @@ public open class ReactViewGroup public constructor(context: Context?) :
   }
 
   override fun onDetachedFromWindow() {
+    val hadPendingRestore = consumePendingLayoutRestore(this)
+    wasLaidOutBeforeDetach = isLaidOut || hadPendingRestore
     sendPendingAccessibilityHoverExit()
     super.onDetachedFromWindow()
   }
@@ -1273,5 +1286,76 @@ public open class ReactViewGroup public constructor(context: Context?) :
     private fun setViewClipped(view: View, clipped: Boolean) {
       view.setTag(R.id.view_clipped, clipped)
     }
+  }
+}
+
+private var pendingLayoutRestoreViews: ArrayList<View> = ArrayList()
+private var pendingLayoutRestoreSet: IdentityHashMap<View, Boolean> = IdentityHashMap()
+private var activeLayoutRestoreSet: IdentityHashMap<View, Boolean>? = null
+private val layoutRestoreToken: Any = Any()
+private val flushLayoutRestoreRunnable: Runnable = Runnable { flushPendingLayoutRestores() }
+
+internal fun scheduleRestoreLayoutAfterAttach(view: View) {
+  val handler = getUiThreadHandler()
+  if (pendingLayoutRestoreSet.put(view, true) == null) {
+    pendingLayoutRestoreViews.add(view)
+  }
+  if (!handler.hasMessages(0, layoutRestoreToken)) {
+    handler.postAtTime(flushLayoutRestoreRunnable, layoutRestoreToken, SystemClock.uptimeMillis())
+  }
+}
+
+internal fun consumePendingLayoutRestore(view: View): Boolean {
+  val removedPending =
+      pendingLayoutRestoreSet.isNotEmpty() && pendingLayoutRestoreSet.remove(view) != null
+  if (removedPending && pendingLayoutRestoreSet.isEmpty()) {
+    pendingLayoutRestoreViews.clear()
+    getUiThreadHandler().removeCallbacks(flushLayoutRestoreRunnable, layoutRestoreToken)
+  }
+  val removedActive = activeLayoutRestoreSet?.remove(view) != null
+  return removedPending || removedActive
+}
+
+private fun flushPendingLayoutRestores() {
+  if (pendingLayoutRestoreViews.isEmpty()) {
+    return
+  }
+  val batch = pendingLayoutRestoreViews
+  val batchSet = pendingLayoutRestoreSet
+  pendingLayoutRestoreViews = ArrayList()
+  pendingLayoutRestoreSet = IdentityHashMap()
+  val previousActive = activeLayoutRestoreSet
+  activeLayoutRestoreSet = batchSet
+  try {
+    // Reverse order lays out children before ancestors so a focused child can clear
+    // parent PFLAG_WANTS_FOCUS before its ancestor runs layout().
+    for (i in batch.size - 1 downTo 0) {
+      val view = batch[i]
+      if (batchSet.remove(view) == null || !view.isAttachedToWindow || view.isLaidOut) {
+        continue
+      }
+      // Keep focused views that View.layout() would clear (e.g. a focused 0x0 hidden OTP input
+      // laid out before attach).
+      if (
+          view.isFocused &&
+              (view.visibility != View.VISIBLE ||
+                  !view.isFocusable ||
+                  !view.isEnabled ||
+                  view.width <= 0 ||
+                  view.height <= 0)
+      ) {
+        continue
+      }
+      val hadLayoutRequest = view.isLayoutRequested
+      view.layout(view.left, view.top, view.right, view.bottom)
+      // ReactEditText overrides isLayoutRequested() to false, so its flag is cleared instead.
+      if (hadLayoutRequest) {
+        view.forceLayout()
+      }
+    }
+  } finally {
+    activeLayoutRestoreSet = previousActive
+    batch.clear()
+    batchSet.clear()
   }
 }

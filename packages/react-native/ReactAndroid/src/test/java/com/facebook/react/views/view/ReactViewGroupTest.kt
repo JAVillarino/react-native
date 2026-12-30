@@ -7,32 +7,56 @@
 
 package com.facebook.react.views.view
 
+import android.animation.LayoutTransition
 import android.app.Activity
 import android.content.Context
 import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.os.Looper
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
+import android.view.View.MeasureSpec
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityEvent
 import android.widget.FrameLayout
+import androidx.core.content.res.ResourcesCompat.ID_NULL
 import com.facebook.react.R
 import com.facebook.react.bridge.JavaOnlyMap
+import com.facebook.react.bridge.ReactTestHelper.createTestReactApplicationContext
+import com.facebook.react.bridge.UiThreadUtil
+import com.facebook.react.bridge.queue.MessageQueueThread
+import com.facebook.react.bridge.queue.ReactQueueConfiguration
+import com.facebook.react.internal.featureflags.ReactNativeFeatureFlags
+import com.facebook.react.internal.featureflags.ReactNativeFeatureFlagsDefaults
 import com.facebook.react.internal.featureflags.ReactNativeFeatureFlagsForTests
+import com.facebook.react.uimanager.DisplayMetricsHolder
 import com.facebook.react.uimanager.HasElevatedDescendantCache
 import com.facebook.react.uimanager.PointerEvents
 import com.facebook.react.uimanager.ReactStylesDiffMap
+import com.facebook.react.uimanager.ThemedReactContext
+import com.facebook.react.views.modal.ReactModalHostView
+import com.facebook.react.views.scroll.ReactHorizontalScrollView
+import com.facebook.react.views.scroll.ReactNestedScrollView
+import com.facebook.react.views.scroll.ReactScrollView
+import com.facebook.react.views.textinput.ReactEditText
+import com.facebook.soloader.SoLoader
+import com.facebook.testutils.shadows.ShadowSoLoader
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.whenever
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
+@Config(shadows = [ShadowSoLoader::class])
 class ReactViewGroupTest {
 
   private lateinit var context: Context
@@ -45,8 +69,10 @@ class ReactViewGroupTest {
 
   @After
   fun tearDown() {
+    shadowOf(Looper.getMainLooper()).idle()
     @Suppress("DEPRECATION")
     com.facebook.react.config.ReactFeatureFlags.dispatchPointerEvents = false
+    ReactNativeFeatureFlags.dangerouslyReset()
   }
 
   @Test
@@ -627,6 +653,316 @@ class ReactViewGroupTest {
     activity.setContentView(view)
     view.layout(0, 0, 100, 100)
     return view
+  }
+
+  private fun createAttachHarness(): Triple<Activity, FrameLayout, ThemedReactContext> {
+    SoLoader.setInTestMode()
+    val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+    DisplayMetricsHolder.initDisplayMetrics(activity)
+    val reactContext = createTestReactApplicationContext()
+    val themedContext = ThemedReactContext(reactContext, activity, null, ID_NULL)
+    val queueThread = mock<MessageQueueThread>()
+    val queues = mock<ReactQueueConfiguration>()
+    whenever(queues.getUIQueueThread()).thenReturn(queueThread)
+    whenever(queues.getNativeModulesQueueThread()).thenReturn(queueThread)
+    whenever(queues.getJSQueueThread()).thenReturn(queueThread)
+    themedContext.initializeMessageQueueThreads(queues)
+    reactContext.initializeMessageQueueThreads(queues)
+    reactContext.onHostResume(activity)
+    val root = FrameLayout(activity).apply { layout(0, 0, 1000, 2000) }
+    activity.setContentView(root)
+    shadowOf(Looper.getMainLooper()).idle()
+    return Triple(activity, root, themedContext)
+  }
+
+  private fun measureAndLayout(view: View, width: Int, height: Int, left: Int = 0, top: Int = 0) {
+    view.measure(
+        MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+        MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY),
+    )
+    view.layout(left, top, left + width, top + height)
+  }
+
+  @Test
+  fun `restoreLayout - restores isLaidOut after initial attach and reattach without callbacks`() {
+    val (activity, root, themedContext) = createAttachHarness()
+    val host = TestParent(activity)
+    val wrapper = ReactViewGroup(themedContext)
+    val scrollView = ReactScrollView(themedContext)
+    val horizontalScrollView = ReactHorizontalScrollView(themedContext)
+    val nestedScrollView = ReactNestedScrollView(themedContext)
+    val editText = ReactEditText(themedContext)
+
+    wrapper.addView(scrollView)
+    scrollView.addView(editText)
+    host.addView(wrapper)
+    host.addView(horizontalScrollView)
+    host.addView(nestedScrollView)
+
+    val allViews =
+        listOf<View>(wrapper, scrollView, horizontalScrollView, nestedScrollView, editText)
+    measureAndLayout(wrapper, 300, 400)
+    measureAndLayout(scrollView, 300, 400)
+    measureAndLayout(editText, 280, 100, left = 10, top = 20)
+    measureAndLayout(horizontalScrollView, 300, 100)
+    measureAndLayout(nestedScrollView, 300, 100)
+
+    var layoutChangeCount = 0
+    for (v in allViews) {
+      v.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layoutChangeCount++ }
+    }
+
+    root.addView(host, ViewGroup.LayoutParams(500, 600))
+    shadowOf(Looper.getMainLooper()).idle()
+    for (v in allViews) {
+      assertThat(v.isLaidOut).isTrue()
+    }
+    assertThat(layoutChangeCount).isZero()
+
+    root.removeView(host)
+    assertThat(wrapper.isLaidOut).isFalse()
+    assertThat(editText.isLaidOut).isFalse()
+
+    root.addView(host, ViewGroup.LayoutParams(500, 600))
+    shadowOf(Looper.getMainLooper()).idle()
+    for (v in allViews) {
+      assertThat(v.isLaidOut).isTrue()
+    }
+    assertThat(layoutChangeCount).isZero()
+  }
+
+  @Test
+  fun `restoreLayout - cold-start unsized view stays unlaid out while explicit zero-sized restores`() {
+    val (activity, root, themedContext) = createAttachHarness()
+    val host = TestParent(activity)
+    val neverLaidOut = ReactViewGroup(themedContext)
+    val zeroLaidOut = ReactViewGroup(themedContext)
+    measureAndLayout(zeroLaidOut, 0, 0)
+    host.addView(neverLaidOut)
+    host.addView(zeroLaidOut)
+
+    root.addView(host, ViewGroup.LayoutParams(300, 300))
+    shadowOf(Looper.getMainLooper()).idle()
+
+    assertThat(neverLaidOut.isLaidOut).isFalse()
+    assertThat(zeroLaidOut.isLaidOut).isTrue()
+  }
+
+  @Test
+  fun `restoreLayout - recycled view does not restore stale laid-out state`() {
+    val (activity, root, themedContext) = createAttachHarness()
+    val attached = ReactViewGroup(themedContext)
+    measureAndLayout(attached, 200, 100)
+    root.addView(attached)
+    shadowOf(Looper.getMainLooper()).idle()
+    assertThat(attached.isLaidOut).isTrue()
+    attached.recycleView()
+    val host1 = TestParent(activity).apply { addView(attached) }
+    root.addView(host1)
+    shadowOf(Looper.getMainLooper()).idle()
+    assertThat(attached.isLaidOut).isFalse()
+
+    // Same-frame attach -> recycle -> re-attach before flush does not restore stale layout.
+    val recycledBeforeFlush = ReactViewGroup(themedContext)
+    measureAndLayout(recycledBeforeFlush, 200, 100)
+    val host4 = TestParent(activity).apply { addView(recycledBeforeFlush) }
+    root.addView(host4)
+    recycledBeforeFlush.recycleView()
+    host4.addView(recycledBeforeFlush)
+    shadowOf(Looper.getMainLooper()).idle()
+    assertThat(recycledBeforeFlush.isLaidOut).isFalse()
+
+    // Same-frame detach -> re-attach (without recycle) before flush preserves restorable state.
+    val bounced = ReactViewGroup(themedContext)
+    measureAndLayout(bounced, 200, 100)
+    val host5 = TestParent(activity).apply { addView(bounced) }
+    root.addView(host5)
+    root.removeView(host5)
+    root.addView(host5)
+    shadowOf(Looper.getMainLooper()).idle()
+    assertThat(bounced.isLaidOut).isTrue()
+  }
+
+  @Test
+  fun `restoreLayout - removeClippedSubviews reattach restores isLaidOut without re-entry`() {
+    val (_, root, themedContext) = createAttachHarness()
+    val list = ReactViewGroup(themedContext)
+    measureAndLayout(list, 300, 200)
+    root.addView(list)
+    list.removeClippedSubviews = true
+
+    var laidOutInsideAttach = false
+    val row =
+        object : ReactViewGroup(themedContext) {
+          override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            laidOutInsideAttach = isLaidOut
+          }
+        }
+    val input = ReactEditText(themedContext)
+    row.addView(input)
+    measureAndLayout(row, 300, 100, left = 0, top = 0)
+    measureAndLayout(input, 280, 80, left = 10, top = 10)
+    list.addViewWithSubviewClippingEnabled(row, 0)
+    shadowOf(Looper.getMainLooper()).idle()
+
+    // Layout-driven clip and unclip (must not run layout() synchronously inside
+    // onAttachedToWindow).
+    measureAndLayout(row, 300, 100, left = 0, top = 1000)
+    assertThat(row.isAttachedToWindow).isFalse()
+    measureAndLayout(row, 300, 100, left = 0, top = 0)
+    assertThat(laidOutInsideAttach).isFalse()
+    shadowOf(Looper.getMainLooper()).idle()
+    assertThat(row.isLaidOut).isTrue()
+    assertThat(input.isLaidOut).isTrue()
+
+    // Scroll-like updateClippingRect clip and unclip without calling row.layout().
+    row.offsetTopAndBottom(1000)
+    list.updateClippingRect()
+    assertThat(row.isAttachedToWindow).isFalse()
+    row.offsetTopAndBottom(-1000)
+    list.updateClippingRect()
+    shadowOf(Looper.getMainLooper()).idle()
+    assertThat(row.isLaidOut).isTrue()
+    assertThat(input.isLaidOut).isTrue()
+  }
+
+  @Test
+  fun `restoreLayout - restores isLayoutRequested and idle layoutTransition and preserves autoFocus`() {
+    val (activity, root, themedContext) = createAttachHarness()
+    val host = TestParent(activity)
+    val transitioning =
+        ReactViewGroup(themedContext).apply { layoutTransition = LayoutTransition() }
+    val requested = ReactScrollView(themedContext)
+    val autoFocusInput = ReactEditText(themedContext).apply { setAutoFocus(true) }
+    host.addView(transitioning)
+    host.addView(requested)
+    host.addView(autoFocusInput)
+
+    measureAndLayout(transitioning, 200, 100)
+    measureAndLayout(requested, 200, 100)
+    measureAndLayout(autoFocusInput, 200, 80)
+    requested.requestLayout()
+
+    var layoutChanges = 0
+    requested.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layoutChanges++ }
+
+    root.addView(host, ViewGroup.LayoutParams(400, 400))
+    shadowOf(Looper.getMainLooper()).idle()
+
+    assertThat(transitioning.isLaidOut).isTrue()
+    assertThat(requested.isLaidOut).isTrue()
+    assertThat(requested.isLayoutRequested).isTrue()
+    assertThat(layoutChanges).isZero()
+    assertThat(autoFocusInput.isLaidOut).isTrue()
+  }
+
+  @Test
+  fun `restoreLayout - restores after forceLayout across detach and reattach without callbacks`() {
+    val (activity, root, themedContext) = createAttachHarness()
+    val host = TestParent(activity)
+    val wrapper = ReactViewGroup(themedContext)
+    val child = ReactEditText(themedContext)
+    wrapper.addView(child)
+    host.addView(wrapper)
+
+    measureAndLayout(wrapper, 300, 200)
+    measureAndLayout(child, 280, 80, left = 10, top = 10)
+    root.addView(host, ViewGroup.LayoutParams(400, 400))
+    shadowOf(Looper.getMainLooper()).idle()
+
+    var layoutChanges = 0
+    wrapper.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layoutChanges++ }
+    child.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layoutChanges++ }
+
+    wrapper.forceLayout()
+    child.forceLayout()
+    root.removeView(host)
+    root.addView(host, ViewGroup.LayoutParams(400, 400))
+    shadowOf(Looper.getMainLooper()).idle()
+
+    assertThat(wrapper.isLaidOut).isTrue()
+    assertThat(child.isLaidOut).isTrue()
+    assertThat(wrapper.isLayoutRequested).isTrue()
+    assertThat(layoutChanges).isZero()
+  }
+
+  @Test
+  fun `restoreLayout - keeps focused zero-sized view focused without clearing focus`() {
+    val (activity, root, themedContext) = createAttachHarness()
+    val host = TestParent(activity)
+    val hiddenInput = ReactEditText(themedContext)
+    host.addView(hiddenInput)
+    measureAndLayout(hiddenInput, 0, 0)
+
+    root.addView(host, ViewGroup.LayoutParams(400, 400))
+    hiddenInput.requestFocus()
+    assertThat(hiddenInput.isFocused).isTrue()
+    assertThat(hiddenInput.isLaidOut).isFalse()
+
+    shadowOf(Looper.getMainLooper()).idle()
+
+    assertThat(hiddenInput.isFocused).isTrue()
+    assertThat(hiddenInput.isLaidOut).isFalse()
+  }
+
+  @Test
+  fun `restoreLayout - reposts pending views after handler callbacks are cleared`() {
+    val (activity, root, themedContext) = createAttachHarness()
+    val first = ReactViewGroup(themedContext)
+    val second = ReactViewGroup(themedContext)
+    measureAndLayout(first, 200, 100)
+    measureAndLayout(second, 200, 100)
+
+    val host1 = TestParent(activity).apply { addView(first) }
+    val host2 = TestParent(activity).apply { addView(second) }
+
+    root.addView(host1, ViewGroup.LayoutParams(400, 400))
+    UiThreadUtil.getUiThreadHandler().removeCallbacksAndMessages(null)
+    root.addView(host2, ViewGroup.LayoutParams(400, 400))
+    shadowOf(Looper.getMainLooper()).idle()
+
+    assertThat(first.isLaidOut).isTrue()
+    assertThat(second.isLaidOut).isTrue()
+  }
+
+  @Test
+  fun `restoreLayout - modal dialog descendant restores isLaidOut after show and recreate`() {
+    for (deferShow in listOf(false, true)) {
+      ReactNativeFeatureFlags.dangerouslyReset()
+      ReactNativeFeatureFlags.override(
+          object : ReactNativeFeatureFlagsDefaults() {
+            override fun deferModalDialogShowAndroid(): Boolean = deferShow
+          }
+      )
+      val (_, root, themedContext) = createAttachHarness()
+      val modal = ReactModalHostView(themedContext)
+      val wrapper = ReactViewGroup(themedContext)
+      val input = ReactEditText(themedContext)
+      wrapper.addView(input)
+      modal.addView(wrapper, 0)
+
+      measureAndLayout(wrapper, 300, 200)
+      measureAndLayout(input, 280, 80, left = 10, top = 10)
+
+      root.addView(modal)
+      modal.showOrUpdate()
+      shadowOf(Looper.getMainLooper()).idle()
+
+      assertThat(wrapper.isAttachedToWindow).isTrue()
+      assertThat(wrapper.isLaidOut).isTrue()
+      assertThat(input.isLaidOut).isTrue()
+
+      modal.animationType = "fade"
+      modal.showOrUpdate()
+      shadowOf(Looper.getMainLooper()).idle()
+
+      assertThat(wrapper.isAttachedToWindow).isTrue()
+      assertThat(wrapper.isLaidOut).isTrue()
+      assertThat(input.isLaidOut).isTrue()
+
+      modal.onDropInstance()
+    }
   }
 
   private fun hoverEvent(action: Int, position: Float): MotionEvent =

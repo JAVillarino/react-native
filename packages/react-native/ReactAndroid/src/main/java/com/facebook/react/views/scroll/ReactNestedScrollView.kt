@@ -4,7 +4,7 @@
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
  *
- * @generated SignedSource<<66aaf543604d8655ee8801a948754d0e>>
+ * @generated SignedSource<<eccbb017b3c104f34fb3248b7f9f11b2>>
  */
 
 /**
@@ -67,6 +67,8 @@ import com.facebook.react.views.scroll.ReactScrollViewHelper.findNextFocusableVi
 import com.facebook.react.views.scroll.ReactScrollViewHelper.isVerticallyInverted
 import com.facebook.react.views.view.ImportantForInteractionHelper
 import com.facebook.react.views.view.ReactViewGroup
+import com.facebook.react.views.view.consumePendingLayoutRestore
+import com.facebook.react.views.view.scheduleRestoreLayoutAfterAttach
 import com.facebook.systrace.Systrace
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -218,6 +220,7 @@ constructor(context: Context, private val fpsListener: FpsListener? = null) :
       null
   private var emittedOverScrollSinceScrollBegin = false
   private var scrollsChildToFocus = true
+  private var wasLaidOutBeforeDetach = false
 
   init {
     setOnHierarchyChangeListener(this)
@@ -281,6 +284,8 @@ constructor(context: Context, private val fpsListener: FpsListener? = null) :
     if (parent != null) {
       (parent as ViewGroup).removeView(this)
     }
+    consumePendingLayoutRestore(this)
+    wasLaidOutBeforeDetach = false
     updateView()
   }
 
@@ -454,7 +459,12 @@ constructor(context: Context, private val fpsListener: FpsListener? = null) :
   }
 
   override fun onAttachedToWindow() {
+    val wasLaidOut = isLaidOut || wasLaidOutBeforeDetach
+    wasLaidOutBeforeDetach = false
     super.onAttachedToWindow()
+    if (wasLaidOut) {
+      scheduleRestoreLayoutAfterAttach(this)
+    }
     if (_removeClippedSubviews) {
       updateClippingRect()
     }
@@ -462,6 +472,8 @@ constructor(context: Context, private val fpsListener: FpsListener? = null) :
   }
 
   override fun onDetachedFromWindow() {
+    val hadPendingRestore = consumePendingLayoutRestore(this)
+    wasLaidOutBeforeDetach = isLaidOut || hadPendingRestore
     super.onDetachedFromWindow()
     maintainVisibleContentPositionHelper?.stop()
   }

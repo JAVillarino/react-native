@@ -59,6 +59,8 @@ import com.facebook.react.views.scroll.ReactScrollViewHelper.findNextFocusableVi
 import com.facebook.react.views.scroll.ReactScrollViewHelper.isVerticallyInverted
 import com.facebook.react.views.view.ImportantForInteractionHelper
 import com.facebook.react.views.view.ReactViewGroup
+import com.facebook.react.views.view.consumePendingLayoutRestore
+import com.facebook.react.views.view.scheduleRestoreLayoutAfterAttach
 import com.facebook.systrace.Systrace
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -210,6 +212,7 @@ constructor(context: Context, private val fpsListener: FpsListener? = null) :
       null
   private var emittedOverScrollSinceScrollBegin = false
   private var scrollsChildToFocus = true
+  private var wasLaidOutBeforeDetach = false
 
   init {
     setOnHierarchyChangeListener(this)
@@ -273,6 +276,8 @@ constructor(context: Context, private val fpsListener: FpsListener? = null) :
     if (parent != null) {
       (parent as ViewGroup).removeView(this)
     }
+    consumePendingLayoutRestore(this)
+    wasLaidOutBeforeDetach = false
     updateView()
   }
 
@@ -446,7 +451,12 @@ constructor(context: Context, private val fpsListener: FpsListener? = null) :
   }
 
   override fun onAttachedToWindow() {
+    val wasLaidOut = isLaidOut || wasLaidOutBeforeDetach
+    wasLaidOutBeforeDetach = false
     super.onAttachedToWindow()
+    if (wasLaidOut) {
+      scheduleRestoreLayoutAfterAttach(this)
+    }
     if (_removeClippedSubviews) {
       updateClippingRect()
     }
@@ -454,6 +464,8 @@ constructor(context: Context, private val fpsListener: FpsListener? = null) :
   }
 
   override fun onDetachedFromWindow() {
+    val hadPendingRestore = consumePendingLayoutRestore(this)
+    wasLaidOutBeforeDetach = isLaidOut || hadPendingRestore
     super.onDetachedFromWindow()
     maintainVisibleContentPositionHelper?.stop()
   }

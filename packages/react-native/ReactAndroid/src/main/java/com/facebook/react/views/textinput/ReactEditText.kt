@@ -98,6 +98,8 @@ import com.facebook.react.views.text.internal.span.ReactSpan
 import com.facebook.react.views.text.internal.span.ReactStrikethroughSpan
 import com.facebook.react.views.text.internal.span.ReactTextPaintHolderSpan
 import com.facebook.react.views.text.internal.span.ReactUnderlineSpan
+import com.facebook.react.views.view.consumePendingLayoutRestore
+import com.facebook.react.views.view.scheduleRestoreLayoutAfterAttach
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.abs
 import kotlin.math.max
@@ -156,6 +158,7 @@ public open class ReactEditText public constructor(context: Context) : AppCompat
   private var autoFocus = false
   private var contextMenuHidden = false
   private var didAttachToWindow = false
+  private var wasLaidOutBeforeDetach = false
   private var selectTextOnFocus = false
   private var placeholder: String? = null
   internal var overflow = Overflow.VISIBLE
@@ -1105,7 +1108,12 @@ public open class ReactEditText public constructor(context: Context) : AppCompat
   }
 
   public override fun onAttachedToWindow() {
+    val wasLaidOut = isLaidOut || wasLaidOutBeforeDetach
+    wasLaidOutBeforeDetach = false
     super.onAttachedToWindow()
+    if (wasLaidOut) {
+      scheduleRestoreLayoutAfterAttach(this)
+    }
 
     val selectionStart = selectionStart
     val selectionEnd = selectionEnd
@@ -1123,6 +1131,12 @@ public open class ReactEditText public constructor(context: Context) : AppCompat
     }
 
     didAttachToWindow = true
+  }
+
+  override fun onDetachedFromWindow() {
+    val hadPendingRestore = consumePendingLayoutRestore(this)
+    wasLaidOutBeforeDetach = isLaidOut || hadPendingRestore
+    super.onDetachedFromWindow()
   }
 
   override fun setBackgroundColor(color: Int) {
